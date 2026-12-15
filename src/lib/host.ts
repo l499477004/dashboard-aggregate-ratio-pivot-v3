@@ -160,6 +160,8 @@ class SdkHost implements HostApi {
   }
 
   async getConfig(): Promise<PluginConfig | null> {
+    // 创建状态下数据还没落库，宿主会拒绝 getConfig，这里直接兜住避免误调
+    if (this.state === 'Create') return null;
     const raw = await withTimeout(dashboard.getConfig(), 5000);
     const parsed = parseCustomConfig(raw.customConfig);
     const condition = raw.dataConditions?.[0];
@@ -267,6 +269,8 @@ class SdkHost implements HostApi {
   }
 
   async getData(): Promise<IData> {
+    // 创建状态与配置状态不允许调用 getData，展示态 / 全屏态才取
+    if (this.state === 'Create' || this.state === 'Config') return [];
     return dashboard.getData();
   }
 
@@ -370,8 +374,9 @@ let pending: Promise<HostApi> | null = null;
 
 /**
  * 判断当前是不是真的跑在飞书仪表盘里。
- * 三层兜底：显式 ?mock= → 直接本地预览；不在 iframe 里 → 一定不是插件宿主；
- * 其余情况拿一次表列表做探针，探针超时也退回本地预览。
+ * 显式 ?mock= → 本地预览；否则在 iframe 里且能读到 dashboard.state 就认为是真宿主，
+ * 不再用表列表做探针 —— 探针失败会静默落到 Mock，把真实报错藏起来，
+ * 用户看到的反而是演示数据，问题更难定位。
  */
 export function resolveHost(): Promise<HostApi> {
   if (resolved) return Promise.resolve(resolved);
@@ -383,13 +388,8 @@ export function resolveHost(): Promise<HostApi> {
     const state = forcedMock ? null : readHostState();
 
     if (state && inFrame) {
-      try {
-        await withTimeout(bitable.base.getTableList(), 1500);
-        resolved = new SdkHost(state);
-        return resolved;
-      } catch {
-        // 探针失败，按本地预览处理
-      }
+      resolved = new SdkHost(state);
+      return resolved;
     }
     resolved = mockHost;
     return resolved;

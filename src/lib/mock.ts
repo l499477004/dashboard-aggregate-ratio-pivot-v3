@@ -347,10 +347,14 @@ const STORAGE_KEY = 'ratio-table-mock-config';
 
 function readUrlState(): PluginState {
   const raw = new URLSearchParams(window.location.search).get('mock');
-  if (raw === 'config' || raw === 'view' || raw === 'fullscreen' || raw === 'create') {
-    return (raw.charAt(0).toUpperCase() + raw.slice(1)) as PluginState;
-  }
-  return 'View';
+  // 注意 FullScreen 的 S 是大写，不能靠首字母大写拼
+  const map: Record<string, PluginState> = {
+    create: 'Create',
+    config: 'Config',
+    view: 'View',
+    fullscreen: 'FullScreen',
+  };
+  return map[raw ?? ''] ?? 'View';
 }
 
 class MockControls {
