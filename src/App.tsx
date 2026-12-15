@@ -53,6 +53,8 @@ export default function App() {
   const [reloadSeq, setReloadSeq] = useState(0);
   /* 读记录失败时的兜底：退回宿主汇总（不支持筛选） */
   const [fallback, setFallback] = useState<IData>([]);
+  /* 配置态（含创建态）的宿主预览数据，来自 dashboard.getPreviewData */
+  const [preview, setPreview] = useState<IData | null>(null);
   /* 筛选是组件上的交互，只在当前会话有效，不写进配置 */
   const [filterState, setFilterState] = useState<FilterState>(EMPTY_FILTER);
   /* 点表头排序时的临时覆盖：undefined 表示用配置里的默认排序 */
@@ -102,12 +104,23 @@ export default function App() {
         if (!alive) return;
         setTables(list);
 
-        step = 'getConfig';
-        let next = await api!.getConfig();
-        if (!next && list[0]) {
+        /*
+         * 创建状态下插件数据还没落库，宿主明确禁止调用 getConfig / getData，
+         * 只能直接用第一张表的字段生成默认配置；配置态和展示态才去读已有配置。
+         */
+        let next: PluginConfig | null = null;
+        if (state === 'Create') {
           step = 'getFieldList';
           const fields = await api!.getFieldList(list[0].id);
           next = buildDefaultConfig(list[0].id, fields);
+        } else {
+          step = 'getConfig';
+          next = await api!.getConfig();
+          if (!next && list[0]) {
+            step = 'getFieldList';
+            const fields = await api!.getFieldList(list[0].id);
+            next = buildDefaultConfig(list[0].id, fields);
+          }
         }
         if (!alive) return;
 
@@ -216,12 +229,31 @@ export default function App() {
     };
   }, [loadError, api, isConfigState]);
 
-  /* 展示态：首帧画完要告诉宿主已渲染 */
+  /**
+   * 配置态 / 创建态的预览数据：按官方指南走 dashboard.getPreviewData。
+   * 组件筛选栏是本地交互，宿主算不了，所以有筛选时跳过宿主调用、直接用本地聚合；
+   * 宿主预览失败也会回退本地聚合，保证右侧一改配置左侧立刻能刷新。
+   */
+  const hasLocalFilter = filterState.filters.length > 0 || Boolean(filterState.dateFilter);
   useEffect(() => {
-    if (!api || isConfigState || !ready) return;
-    if (!localTable && !loadError) return;
-    api.setRendered();
-  }, [api, isConfigState, ready, localTable, loadError]);
+    if (!api || !config || !isConfigState || hasLocalFilter) {
+      setPreview(null);
+      return;
+    }
+    let alive = true;
+    api
+      .getPreviewData(config)
+      .then(next => {
+        if (alive) setPreview(next);
+      })
+      .catch(error => {
+        console.warn('[插件] getPreviewData 失败，回退本地聚合：', error);
+        if (alive) setPreview(null);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [api, isConfigState, config, hasLocalFilter, reloadSeq]);
 
   /* 全屏时容器有底色，去掉才能和仪表盘背景融合 */
   useEffect(() => {
@@ -354,13 +386,27 @@ export default function App() {
 
   const data = useMemo<IData>(() => {
     if (loadError) return fallback;
-    if (!config || !localTable) return [];
+    if (!config) return [];
+    // 配置态优先用宿主 getPreviewData 的结果；有本地筛选或宿主预览失败时退回本地聚合
+    if (isConfigState && preview && !hasLocalFilter) return preview;
+    if (!localTable) return [];
     try {
       return aggregateLocal(config, localTable, filterState);
     } catch {
       return [];
     }
-  }, [config, localTable, filterState, loadError, fallback]);
+  }, [config, localTable, filterState, loadError, fallback, isConfigState, preview, hasLocalFilter]);
+
+  /* 展示态：画完要告诉宿主已渲染，自动化推送才能截到图；数据变了要重新上报 */
+  const renderedData = useRef<IData | null>(null);
+  useEffect(() => {
+    if (!api || isConfigState || !ready) return;
+    if (loading && !localTable) return;
+    if (!localTable && !loadError) return;
+    if (renderedData.current === data) return;
+    renderedData.current = data;
+    api.setRendered();
+  }, [api, isConfigState, ready, loading, localTable, loadError, data]);
 
   const tableResult = useMemo(
     () => (config && config.layout === 'vertical' ? computeTable(config, data, fieldNameOf) : null),
@@ -402,6 +448,10 @@ export default function App() {
 
   const accent = config?.accent ?? '#3370FF';
 
+  /* 全屏展示一律按深色渲染：指南要求全屏状态下插件感知并切换深色模式 */
+  const dark = theme.dark || state === 'FullScreen';
+  const bgColor = state === 'FullScreen' && !theme.dark ? '#1c1f23' : theme.bgColor;
+
   /* 主题色带透明度后给选中态、聚焦环用；CSS 里没法从 hex 算 rgba，只能在这里算 */
   const accentTint = useMemo(() => {
     const hex = accent.replace('#', '');
@@ -418,8 +468,8 @@ export default function App() {
    * 这里统一合成到一个实色底上。
    */
   const bgSolid = useMemo(() => {
-    const fallback = theme.dark ? '#1c1f23' : '#ffffff';
-    const raw = (theme.bgColor || '').trim();
+    const fallback = dark ? '#1c1f23' : '#ffffff';
+    const raw = (bgColor || '').trim();
     if (!raw) return fallback;
 
     const hex6 = raw.match(/^#([0-9a-f]{6})$/i);
@@ -449,7 +499,7 @@ export default function App() {
     }
 
     return fallback;
-  }, [theme.bgColor, theme.dark]);
+  }, [bgColor, dark]);
 
   /* 表格下方的区间分布：只在横向布局下有意义 */
   const distribution = useMemo(() => {
@@ -479,7 +529,7 @@ export default function App() {
 
   return (
     <div
-      className={`app ${theme.dark ? 'theme-dark' : 'theme-light'} ${isConfigState ? 'app-config' : ''}`}
+      className={`app ${dark ? 'theme-dark' : 'theme-light'} ${isConfigState ? 'app-config' : ''}`}
       style={
         {
           '--accent': accent,
@@ -487,7 +537,7 @@ export default function App() {
           '--accent-line': accentTint.line,
           '--text': theme.textColor,
           '--sub': theme.subTextColor,
-          '--bg': theme.bgColor,
+          '--bg': bgColor,
           '--bg-solid': bgSolid,
         } as CSSProperties
       }

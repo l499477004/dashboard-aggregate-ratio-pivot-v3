@@ -1,7 +1,7 @@
 {
   "name": "lark-base-dashboard-plugin",
   "private": true,
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "output": "dist",
   "scripts": {
